@@ -65,6 +65,7 @@ local DEFAULT_SETTINGS = {
 local original_paintTo = ReaderView.paintTo
 local patch_installed = false
 local menu_patch_installed = false
+local active_plugin = nil
 local header_paint_error_logged = false
 local refreshReader
 local refreshHeader
@@ -592,6 +593,7 @@ local function paintSlotHeader(view, bb, x, y, settings, face, font_size, defaul
         },
     }
     header:paintTo(bb, x, y)
+    header:free()
 end
 
 local function paintHeader(view, bb, x, y)
@@ -657,6 +659,7 @@ local function appendHeaderMenu(menu_items, plugin)
 end
 
 local function installStatusBarMenuPatch(plugin)
+    active_plugin = plugin
     if menu_patch_installed then return end
 
     local ok, ReaderFooter = pcall(require, "apps/reader/modules/readerfooter")
@@ -667,7 +670,10 @@ local function installStatusBarMenuPatch(plugin)
     local original_addToMainMenu = ReaderFooter.addToMainMenu
     ReaderFooter.addToMainMenu = function(footer, menu_items)
         original_addToMainMenu(footer, menu_items)
-        appendHeaderMenu(menu_items, plugin)
+        local current_plugin = (footer and footer.ui and footer.ui.readerheader) or active_plugin
+        if current_plugin then
+            appendHeaderMenu(menu_items, current_plugin)
+        end
     end
     menu_patch_installed = true
 end
@@ -689,11 +695,12 @@ applyHeaderMargin = function(ui, margins)
     local left = Screen:scaleBySize(margins[1])
     local top = Screen:scaleBySize(margins[2]) + header_height
     local right = Screen:scaleBySize(margins[3])
+    local footer = ui.view.footer
     local bottom
-    if ui.view.footer.reclaim_height then
+    if not footer or footer.reclaim_height then
         bottom = Screen:scaleBySize(margins[4])
     else
-        bottom = Screen:scaleBySize(margins[4]) + ui.view.footer:getHeight()
+        bottom = Screen:scaleBySize(margins[4]) + footer:getHeight()
     end
     ui.document:setPageMargins(left, top, right, bottom)
     return true
@@ -704,8 +711,12 @@ local function refreshReaderLayout(ui, update_margins)
         refreshReader()
         return
     end
-    if update_margins and ui.typeset and ui.typeset.unscaled_margins then
-        if applyHeaderMargin(ui, ui.typeset.unscaled_margins) then
+    if update_margins and ui.document and ui.typeset and ui.typeset.unscaled_margins then
+        local ok_margin, applied = pcall(applyHeaderMargin, ui, ui.typeset.unscaled_margins)
+        if not ok_margin then
+            logger.warn("ReaderHeader: failed to apply header margin:", applied)
+            refreshReader()
+        elseif applied then
             ui:handleEvent(Event:new("UpdatePos"))
         else
             ui:handleEvent(Event:new("SetPageMargins", ui.typeset.unscaled_margins))
@@ -1015,13 +1026,26 @@ function ReaderHeader:saveAndRefresh(key, value, touchmenu_instance)
 end
 
 function ReaderHeader:free(full)
+    if active_plugin == self then
+        active_plugin = nil
+    end
     self:unscheduleTimeRefresh()
     WidgetContainer.free(self, full)
 end
 
+function ReaderHeader:onCloseDocument()
+    if active_plugin == self then
+        active_plugin = nil
+    end
+    self:unscheduleTimeRefresh()
+end
+
 function ReaderHeader:onPreRenderDocument()
-    if self.ui and self.ui.typeset and self.ui.typeset.unscaled_margins then
-        applyHeaderMargin(self.ui, self.ui.typeset.unscaled_margins)
+    if self.ui and self.ui.document and self.ui.typeset and self.ui.typeset.unscaled_margins then
+        local ok_margin, err = pcall(applyHeaderMargin, self.ui, self.ui.typeset.unscaled_margins)
+        if not ok_margin then
+            logger.warn("ReaderHeader: failed to apply header margin before render:", err)
+        end
     end
 end
 
